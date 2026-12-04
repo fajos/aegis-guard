@@ -5,7 +5,7 @@ import {
   subscribeLicense,
   purchaseLifetime as doPurchaseLifetime,
   restorePurchases as doRestorePurchases,
-  getLifetimePackage,
+  getLifetimePriceString,
   PurchaseResult,
   RestoreResult,
 } from '../utils/license';
@@ -24,19 +24,22 @@ export function useLicense() {
 
   const [priceString, setPriceString] = useState<string>('$4.99');
 
+  const refreshPrice = useCallback(async () => {
+    try {
+      const livePrice = await getLifetimePriceString();
+      if (livePrice) {
+        setPriceString(livePrice);
+      }
+    } catch {}
+  }, []);
+
   useEffect(() => {
     const unsubscribe = subscribeLicense((updatedState) => {
       setLicense(updatedState);
     });
 
     // Fetch localized price string from RevenueCat / Apple StoreKit if available
-    getLifetimePackage()
-      .then((pkg) => {
-        if (pkg?.product?.priceString) {
-          setPriceString(pkg.product.priceString);
-        }
-      })
-      .catch(() => {});
+    refreshPrice();
 
     // Check periodically every 60 seconds to update remaining hours/minutes countdown
     const timer = setInterval(() => {
@@ -87,5 +90,6 @@ export function useLicense() {
     purchaseLifetime,
     restorePurchases,
     refreshLicense,
+    refreshPrice,
   };
 }

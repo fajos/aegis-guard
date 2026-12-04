@@ -388,6 +388,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private var threatAlertsEnabled: Bool = true
     private var upstreamDohUrl: String = "https://dns.adguard-dns.com/dns-query"
     private var upstreamBootstrapIp: String = "94.140.14.14"
+    private var upstreamBootstrapIp6: String = "2a10:50c0::ad1:ff"
     private var upstreamProfileName: String = "Aegis Guard DNS (Default)"
     private var upstreamAllServers: [String] = ["94.140.14.14", "94.140.15.15"]
 
@@ -558,6 +559,23 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private let cryptoMinerDomains: Set<String> = [
         "coinhive.com", "crypto-loot.com", "authedmine.com",
         "minero.cc", "webminepool.com", "jsecoin.com", "monerominer.rocks"
+    ]
+
+    private let storeAllowDomains: Set<String> = [
+        "revenuecat.com",
+        "api.revenuecat.com",
+        "e.revenuecat.com",
+        "itunes.apple.com",
+        "sandbox.itunes.apple.com",
+        "mzstorekit.itunes.apple.com",
+        "mzstorekit-sb.itunes.apple.com",
+        "buy.itunes.apple.com",
+        "bag.itunes.apple.com",
+        "init.itunes.apple.com",
+        "apps.apple.com",
+        "appattest.apple.com",
+        "mzstatic.com",
+        "aaplimg.com"
     ]
 
     private let adultKeywords: [String] = [
@@ -741,7 +759,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func prewarmUpstreamDoh() {
-        let snap = stateQueue.sync { (upstreamDohUrl, upstreamBootstrapIp) }
+        let snap = stateQueue.sync { (upstreamDohUrl, upstreamBootstrapIp, upstreamBootstrapIp6) }
+        let ipv6Only = tunnelQueue.sync { !self.lastIpv4Available && self.lastIpv6Available }
         var bytes: [UInt8] = [0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
         for label in ["example", "com"] {
             let utf8 = Array(label.utf8)
@@ -749,7 +768,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             bytes.append(contentsOf: utf8)
         }
         bytes.append(contentsOf: [0x00, 0x00, 0x01, 0x00, 0x01])
-        forwardViaDoh(dnsQuery: Data(bytes), dohUrl: snap.0, bootstrapIp: snap.1) { _, _ in }
+        forwardViaDoh(dnsQuery: Data(bytes), dohUrl: snap.0, bootstrapIp: snap.1, bootstrapIp6: snap.2, useIpv6Only: ipv6Only) { _, _ in }
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
@@ -811,7 +830,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 ? ["1.1.1.1", "1.0.0.1"]
                 : (servers.isEmpty ? (newFamilyProtection ? ["94.140.14.15", "94.140.15.16"] : ["94.140.14.14", "94.140.15.15"]) : servers)
             let resolved = !newIsPremium
-                ? (dohUrl: "https://cloudflare-dns.com/dns-query", bootstrapIp: "1.1.1.1", description: "Aegis Guard Basic Privacy")
+                ? (dohUrl: "https://cloudflare-dns.com/dns-query", bootstrapIp: "1.1.1.1", bootstrapIp6: "2606:4700:4700::1111", description: "Aegis Guard Basic Privacy")
                 : self.resolveUpstream(servers: servers, isFamily: newFamilyProtection)
 
             let cats = defaults.stringArray(forKey: "aegis_category_domains") ?? []
@@ -884,6 +903,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                newFamilyProtection != self.familyProtectionEnabled ||
                resolved.dohUrl != self.upstreamDohUrl ||
                resolved.bootstrapIp != self.upstreamBootstrapIp ||
+               resolved.bootstrapIp6 != self.upstreamBootstrapIp6 ||
                effectiveServers != self.upstreamAllServers ||
                newCategories != self.categoryDomains ||
                newDownloaded != self.downloadedAdDomains ||
@@ -905,6 +925,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             self.threatAlertsEnabled = newThreatAlerts
             self.upstreamDohUrl = resolved.dohUrl
             self.upstreamBootstrapIp = resolved.bootstrapIp
+            self.upstreamBootstrapIp6 = resolved.bootstrapIp6
             self.upstreamProfileName = resolved.description
             self.upstreamAllServers = effectiveServers
             self.categoryDomains = newCategories
@@ -938,36 +959,37 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func resolveUpstream(servers: [String], isFamily: Bool) -> (dohUrl: String, bootstrapIp: String, description: String) {
+    private func resolveUpstream(servers: [String], isFamily: Bool) -> (dohUrl: String, bootstrapIp: String, bootstrapIp6: String, description: String) {
         if let primary = servers.first, !primary.isEmpty {
             if primary == "94.140.14.15" || primary == "94.140.15.16" {
-                return ("https://dns-family.adguard-dns.com/dns-query", "94.140.14.15", "Aegis Guard Family Shield")
+                return ("https://dns-family.adguard-dns.com/dns-query", "94.140.14.15", "2a10:50c0::bad1:ff", "Aegis Guard Family Shield")
             } else if primary == "1.1.1.1" || primary == "1.0.0.1" {
-                return ("https://cloudflare-dns.com/dns-query", "1.1.1.1", "Aegis Guard - Cloudflare DNS")
+                return ("https://cloudflare-dns.com/dns-query", "1.1.1.1", "2606:4700:4700::1111", "Aegis Guard - Cloudflare DNS")
             } else if primary == "1.1.1.3" || primary == "1.0.0.3" {
-                return ("https://family.cloudflare-dns.com/dns-query", "1.1.1.3", "Aegis Guard - Cloudflare Family")
+                return ("https://family.cloudflare-dns.com/dns-query", "1.1.1.3", "2606:4700:4700::1113", "Aegis Guard - Cloudflare Family")
             } else if primary == "8.8.8.8" || primary == "8.8.4.4" {
-                return ("https://dns.google/dns-query", "8.8.8.8", "Aegis Guard - Google DNS")
+                return ("https://dns.google/dns-query", "8.8.8.8", "2001:4860:4860::8888", "Aegis Guard - Google DNS")
             } else if primary == "9.9.9.9" || primary == "149.112.112.112" {
-                return ("https://dns.quad9.net/dns-query", "9.9.9.9", "Aegis Guard - Quad9 DNS")
+                return ("https://dns.quad9.net/dns-query", "9.9.9.9", "2620:fe::fe", "Aegis Guard - Quad9 DNS")
             } else if primary == "94.140.14.14" || primary == "94.140.15.15" {
-                return ("https://dns.adguard-dns.com/dns-query", "94.140.14.14", "Aegis Guard DNS (Default)")
+                return ("https://dns.adguard-dns.com/dns-query", "94.140.14.14", "2a10:50c0::ad1:ff", "Aegis Guard DNS (Default)")
             } else {
                 let doh = primary.hasPrefix("https://") ? primary : "https://\\(primary)/dns-query"
                 let ipOnly = servers.first { !$0.contains("://") && !$0.contains("/") && $0.contains(".") }
+                let ip6Only = servers.first { !$0.contains("://") && !$0.contains("/") && $0.contains(":") }
                 let lower = doh.lowercased()
                 if lower.contains("nextdns.io") {
-                    return (doh, ipOnly ?? "45.90.28.0", "Aegis Guard - NextDNS")
+                    return (doh, ipOnly ?? "45.90.28.0", ip6Only ?? "2a07:a8c0::", "Aegis Guard - NextDNS")
                 } else if lower.contains("controld.com") {
-                    return (doh, ipOnly ?? "76.76.2.0", "Aegis Guard - Control D")
+                    return (doh, ipOnly ?? "76.76.2.0", ip6Only ?? "2606:1a40::", "Aegis Guard - Control D")
                 }
-                return (doh, ipOnly ?? "94.140.14.14", "Aegis Guard - Private DNS")
+                return (doh, ipOnly ?? "94.140.14.14", ip6Only ?? "2a10:50c0::ad1:ff", "Aegis Guard - Private DNS")
             }
         }
         if isFamily {
-            return ("https://dns-family.adguard-dns.com/dns-query", "94.140.14.15", "Aegis Guard Family Shield")
+            return ("https://dns-family.adguard-dns.com/dns-query", "94.140.14.15", "2a10:50c0::bad1:ff", "Aegis Guard Family Shield")
         }
-        return ("https://dns.adguard-dns.com/dns-query", "94.140.14.14", "Aegis Guard DNS (Default)")
+        return ("https://dns.adguard-dns.com/dns-query", "94.140.14.14", "2a10:50c0::ad1:ff", "Aegis Guard DNS (Default)")
     }
 
     // MARK: - Packet Loop & DNS Interception
@@ -1079,14 +1101,26 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }
 
         // Fast bootstrap for upstream DoH hostnames over physical interface
-        let dohHost = URL(string: stateQueue.sync { upstreamDohUrl })?.host?.lowercased() ?? ""
+        let ipv6Only = tunnelQueue.sync { !self.lastIpv4Available && self.lastIpv6Available }
+        let bootPair = stateQueue.sync { (upstreamDohUrl, upstreamBootstrapIp, upstreamBootstrapIp6) }
+        let dohHost = URL(string: bootPair.0)?.host?.lowercased() ?? ""
         if !dohHost.isEmpty && (qname == dohHost || qname.hasSuffix("." + dohHost)) {
-            if let cachedIp = knownDohBootstrapIp(for: qname) {
-                let dnsResp = buildBlockedDnsResponse(query: dnsQuery, qtype: qtype, mode: qtype == 1 ? "REWRITE" : "NODATA", rewriteIp: qtype == 1 ? cachedIp : nil)
+            if qtype == 1, let cachedIp = knownDohBootstrapIp(for: qname) {
+                let dnsResp = buildBlockedDnsResponse(query: dnsQuery, qtype: qtype, mode: "REWRITE", rewriteIp: cachedIp)
                 writeReply(dnsResp)
                 return
             }
-            let bootIp = stateQueue.sync { upstreamBootstrapIp }
+            if qtype == 28, let cachedIp6 = knownDohBootstrapIpv6(for: qname) {
+                let dnsResp = buildBlockedDnsResponse(query: dnsQuery, qtype: qtype, mode: "REWRITE", rewriteIp: cachedIp6)
+                writeReply(dnsResp)
+                return
+            }
+            if knownDohBootstrapIp(for: qname) != nil {
+                let nodata = buildBlockedDnsResponse(query: dnsQuery, qtype: qtype, mode: "NODATA", rewriteIp: nil)
+                writeReply(nodata)
+                return
+            }
+            let bootIp = ipv6Only ? bootPair.2 : bootPair.1
             forwardViaDirectUdp(dnsQuery: dnsQuery, upstreamIp: bootIp) { [weak self] responseData, _ in
                 if let resp = responseData {
                     writeReply(resp)
@@ -1114,7 +1148,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
-        let snapshot = stateQueue.sync { (upstreamDohUrl, upstreamBootstrapIp, upstreamProfileName) }
+        let snapshot = stateQueue.sync { (upstreamDohUrl, upstreamBootstrapIp, upstreamBootstrapIp6, upstreamProfileName) }
         let cacheKey = "\\(qname)|\\(qtype)"
         let now = CFAbsoluteTimeGetCurrent()
 
@@ -1136,7 +1170,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 isBlocked: entry.upstreamBlocked,
                 rule: entry.upstreamBlocked ? "Upstream \\(entry.transport) Block" : nil,
                 durationMs: 1,
-                upstream: "\\(snapshot.2) [\\(entry.transport)/Cache]"
+                upstream: "\\(snapshot.3) [\\(entry.transport)/Cache]"
             )
             return
         }
@@ -1157,7 +1191,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         inFlightLock.unlock()
 
         // Allowed locally -> forward over Direct-IP DoH / DoT / UDP fallback (coalesced per qname|qtype)
-        forwardViaDoh(dnsQuery: dnsQuery, dohUrl: snapshot.0, bootstrapIp: snapshot.1) { [weak self] responseData, transport in
+        forwardViaDoh(dnsQuery: dnsQuery, dohUrl: snapshot.0, bootstrapIp: snapshot.1, bootstrapIp6: snapshot.2, useIpv6Only: ipv6Only) { [weak self] responseData, transport in
             guard let self = self else { return }
             self.inFlightLock.lock()
             let waiters = self.inFlightQueries.removeValue(forKey: cacheKey) ?? [waiter]
@@ -1207,7 +1241,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                     isBlocked: upstreamBlocked,
                     rule: upstreamBlocked ? "Upstream \\(transport) Block" : nil,
                     durationMs: latency,
-                    upstream: "\\(snapshot.2) [\\(transport)]"
+                    upstream: "\\(snapshot.3) [\\(transport)]"
                 )
             }
         }
@@ -1222,6 +1256,18 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         if host == "dns.quad9.net" { return "9.9.9.9" }
         if host.hasSuffix("dns.nextdns.io") { return "45.90.28.0" }
         if host == "freedns.controld.com" || host.hasSuffix(".controld.com") { return "76.76.2.0" }
+        return nil
+    }
+
+    private func knownDohBootstrapIpv6(for host: String) -> String? {
+        if host == "dns.adguard-dns.com" { return "2a10:50c0::ad1:ff" }
+        if host == "dns-family.adguard-dns.com" { return "2a10:50c0::bad1:ff" }
+        if host == "cloudflare-dns.com" { return "2606:4700:4700::1111" }
+        if host == "family.cloudflare-dns.com" { return "2606:4700:4700::1113" }
+        if host == "dns.google" { return "2001:4860:4860::8888" }
+        if host == "dns.quad9.net" { return "2620:fe::fe" }
+        if host.hasSuffix("dns.nextdns.io") { return "2a07:a8c0::" }
+        if host == "freedns.controld.com" || host.hasSuffix(".controld.com") { return "2606:1a40::" }
         return nil
     }
 
@@ -1365,6 +1411,11 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 return EvalDecision(isBlocked: false, countsAsBlock: false, blockingMode: blockingMode, rewriteIp: nil, rule: nil)
             }
 
+            // 7b. Keep Apple StoreKit & RevenueCat verification endpoints reachable across all filter lists
+            if let storeAllowed = matchesDomainSet(domain, set: storeAllowDomains) {
+                return EvalDecision(isBlocked: false, countsAsBlock: false, blockingMode: blockingMode, rewriteIp: nil, rule: "@@||\\(storeAllowed)^$storekit")
+            }
+
             // 8. Built-in Ad & Tracker Domains + Synced AdGuard Filter Lists
             if let adMatch = matchesDomainSet(domain, set: builtInAdDomains) {
                 return EvalDecision(isBlocked: true, countsAsBlock: true, blockingMode: blockingMode, rewriteIp: nil, rule: "||\\(adMatch)^$important")
@@ -1448,6 +1499,23 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             // Answer pointer 0xC00C, TYPE A, CLASS IN, TTL 60s, RDLENGTH 4
             resp.append(contentsOf: [0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04])
             resp.append(contentsOf: aBytes)
+            return Data(resp)
+        } else if qtype == 28, let rw6 = rewriteIp, rw6.contains(":") {
+            var addr6 = in6_addr()
+            if inet_pton(AF_INET6, rw6, &addr6) == 1 {
+                let bytes6 = withUnsafeBytes(of: &addr6) { Array($0) }
+                if bytes6.count == 16 {
+                    resp.append(0x80) // NOERROR
+                    resp.append(contentsOf: [0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00])
+                    resp.append(contentsOf: qBytes[12..<questionEnd])
+                    resp.append(contentsOf: [0xC0, 0x0C, 0x00, 0x1C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x10])
+                    resp.append(contentsOf: bytes6)
+                    return Data(resp)
+                }
+            }
+            resp.append(0x80)
+            resp.append(contentsOf: [0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+            resp.append(contentsOf: qBytes[12..<questionEnd])
             return Data(resp)
         } else if qtype == 28 && rewriteIp == nil && upperMode != "NODATA" {
             resp.append(0x80) // NOERROR
@@ -1609,11 +1677,12 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         return nil
     }
 
-    private func forwardViaDoh(dnsQuery: Data, dohUrl: String, bootstrapIp: String, completion: @escaping (Data?, String) -> Void) {
+    private func forwardViaDoh(dnsQuery: Data, dohUrl: String, bootstrapIp: String, bootstrapIp6: String, useIpv6Only: Bool, completion: @escaping (Data?, String) -> Void) {
         let sniHost = URL(string: dohUrl)?.host ?? "dns.adguard-dns.com"
-        let effectiveUrlStr = supportsDirectIpDoh(bootstrapIp, dohUrl: dohUrl) ?? dohUrl
+        let effectiveUrlStr = useIpv6Only ? dohUrl : (supportsDirectIpDoh(bootstrapIp, dohUrl: dohUrl) ?? dohUrl)
+        let dotTargetIp = useIpv6Only ? bootstrapIp6 : bootstrapIp
         guard let url = URL(string: effectiveUrlStr) else {
-            forwardViaDot(dnsQuery: dnsQuery, upstreamIp: bootstrapIp, sniHost: sniHost, completion: completion)
+            forwardViaDot(dnsQuery: dnsQuery, upstreamIp: dotTargetIp, sniHost: sniHost, completion: completion)
             return
         }
 
@@ -1635,7 +1704,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                let body = data, body.count >= 12 {
                 completion(body, "DoH")
             } else {
-                self?.forwardViaDot(dnsQuery: dnsQuery, upstreamIp: bootstrapIp, sniHost: sniHost, completion: completion)
+                self?.forwardViaDot(dnsQuery: dnsQuery, upstreamIp: dotTargetIp, sniHost: sniHost, completion: completion)
             }
         }
         task.resume()

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Modal,
   View,
@@ -23,10 +23,16 @@ export const LifetimePaywallModal: React.FC<LifetimePaywallModalProps> = ({
   onClose,
   reason,
 }) => {
-  const { purchaseLifetime, restorePurchases, priceString, isLifetimePurchased } = useLicense();
+  const { purchaseLifetime, restorePurchases, priceString, isLifetimePurchased, refreshPrice } = useLicense();
   const [isProcessing, setIsProcessing] = useState(false);
   const [legalModalVisible, setLegalModalVisible] = useState(false);
   const [legalModalTab, setLegalModalTab] = useState<LegalTab>('privacy');
+
+  useEffect(() => {
+    if (visible && !isLifetimePurchased) {
+      refreshPrice();
+    }
+  }, [visible, isLifetimePurchased, refreshPrice]);
 
   const handlePurchase = async () => {
     setIsProcessing(true);
@@ -41,10 +47,18 @@ export const LifetimePaywallModal: React.FC<LifetimePaywallModalProps> = ({
       } else if (result.userCancelled) {
         // User closed Apple's payment sheet without error
       } else {
-        Alert.alert('Purchase Error', result.error || 'Unable to complete purchase. Please try again.');
+        Alert.alert(
+          'Unable to Complete Purchase',
+          result.error || 'Unable to complete purchase. Please try again.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Restore Purchases', onPress: () => { handleRestore(); } },
+            { text: 'Try Again', onPress: () => { handlePurchase(); } },
+          ]
+        );
       }
     } catch (e: any) {
-      Alert.alert('Error', e.message || 'Purchase failed');
+      Alert.alert('Purchase Note', e.message || 'Purchase failed. Please try again.');
     } finally {
       setIsProcessing(false);
     }
