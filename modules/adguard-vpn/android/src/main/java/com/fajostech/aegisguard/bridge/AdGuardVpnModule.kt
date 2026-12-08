@@ -152,6 +152,37 @@ class AdGuardVpnModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun getPrivateDnsStatus(promise: Promise) {
+        val (active, serverName) = LocalVpnService.getPrivateDnsInfo(reactContext)
+        val map = Arguments.createMap().apply {
+            putBoolean("isActive", active)
+            putString("serverName", serverName)
+        }
+        promise.resolve(map)
+    }
+
+    @ReactMethod
+    fun openPrivateDnsSettings(promise: Promise) {
+        try {
+            val intent = Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactContext.startActivity(intent)
+            promise.resolve(true)
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(android.provider.Settings.ACTION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(fallback)
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("SETTINGS_ERROR", e.message)
+            }
+        }
+    }
+
+    @ReactMethod
     fun startVpn(promise: Promise) {
         val act = reactContext.currentActivity
         if (act == null) {

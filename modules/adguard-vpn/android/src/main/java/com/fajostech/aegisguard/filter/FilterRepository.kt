@@ -39,9 +39,9 @@ class FilterRepository(private val context: Context) {
         subscriptions.add(
             FilterSubscription(
                 id = 1,
-                name = "AdGuard Base Filter",
-                description = "Comprehensive ad-blocking rules for popular web applications",
-                url = "https://filters.adtidy.org/extension/chromium/filters/2.txt",
+                name = "Peter Lowe's Ad & Tracking List",
+                description = "High-precision compact host list for low-memory DNS filtering",
+                url = "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0",
                 isEnabled = !disabledIds.contains(1)
             )
         )
@@ -49,8 +49,8 @@ class FilterRepository(private val context: Context) {
             FilterSubscription(
                 id = 2,
                 name = "AdGuard Tracking Protection",
-                description = "Blocks telemetry, analytics, trackers and user profiling scripts",
-                url = "https://filters.adtidy.org/extension/chromium/filters/3.txt",
+                description = "Blocks telemetry, analytics, trackers and user profiling servers",
+                url = "https://raw.githubusercontent.com/AdguardTeam/AdguardFilters/master/SpywareFilter/sections/tracking_servers.txt",
                 isEnabled = !disabledIds.contains(2)
             )
         )

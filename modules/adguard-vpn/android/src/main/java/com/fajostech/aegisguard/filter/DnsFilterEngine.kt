@@ -112,6 +112,18 @@ class DnsFilterEngine(
         "nsfw"
     )
 
+    private val gameAndStoreInfraDomains = setOf(
+        "play.googleapis.com",
+        "games.googleapis.com",
+        "android.clients.google.com",
+        "playfabapi.com",
+        "epicgames.dev",
+        "services.api.unity.com",
+        "config.uca.cloud.unity3d.com",
+        "cdp.cloud.unity3d.com",
+        "revenuecat.com"
+    )
+
     private fun checkPhishingThreat(domain: String): String? {
         val lower = domain.lowercase()
         if (lower.contains("xn--") && phishingBrands.any { lower.contains(it) }) {
@@ -339,7 +351,7 @@ class DnsFilterEngine(
             }
         }
 
-        // 9. App / Game Rewarded Ad Exclusions (exempt from subscription adlists, never critical security/category blocks)
+        // 9. App / Game Rewarded Ad Exclusions & Core Game/Store Infrastructure
         val excluded = matchDomainSet(domain, excludedDomains)
         if (excluded != null) {
             return finishAllowed(
@@ -347,6 +359,16 @@ class DnsFilterEngine(
                     isBlocked = false,
                     domain = domain,
                     matchedRule = "@@||$excluded^\$app-exclusion"
+                )
+            )
+        }
+        val infraAllowed = matchDomainSet(domain, gameAndStoreInfraDomains)
+        if (infraAllowed != null) {
+            return finishAllowed(
+                EvaluationResult(
+                    isBlocked = false,
+                    domain = domain,
+                    matchedRule = "@@||$infraAllowed^\$infra"
                 )
             )
         }

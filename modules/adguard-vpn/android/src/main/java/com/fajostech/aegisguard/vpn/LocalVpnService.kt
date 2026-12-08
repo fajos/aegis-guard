@@ -94,6 +94,29 @@ class LocalVpnService : VpnService() {
         var currentConfig = VpnConfiguration()
 
         /**
+         * Detects whether Android's system-wide Private DNS (DoT) is currently active
+         * on the physical network, which can bypass Local VPN DNS interception on Android 9+.
+         */
+        fun getPrivateDnsInfo(context: Context): Pair<Boolean, String> {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false to ""
+            return try {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                for (net in cm.allNetworks) {
+                    val caps = cm.getNetworkCapabilities(net) ?: continue
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                    if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                    val lp = cm.getLinkProperties(net) ?: continue
+                    if (lp.isPrivateDnsActive) {
+                        return true to (lp.privateDnsServerName ?: "Automatic")
+                    }
+                }
+                false to ""
+            } catch (_: Exception) {
+                false to ""
+            }
+        }
+
+        /**
          * Restores persisted DNS configuration, category blockers, family shield,
          * bedtime schedule, excluded domains, and license state from SharedPreferences.
          * Safe to call on boot/watchdog restart before React Native JS initializes.
@@ -340,28 +363,22 @@ class LocalVpnService : VpnService() {
                 captureRaw6.mapNotNull { CidrExclude.parseCidr6(it) }
             } else emptyList()
 
-            // 5. Full Default Route + Complement Exclusions on Android 13+ (API 33+),
-            //    Explicit DNS/Bypass Capture Routes on older Android releases.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                builder.addRoute("0.0.0.0", 0)
-                val excludeV4 = CidrExclude.complementIPv4(parsedCapture4)
-                for (ex in excludeV4) {
-                    builder.excludeRoute(ex.toIpPrefix())
-                }
-
-                if (snapshot.hasIpv6 && parsedCapture6.isNotEmpty()) {
-                    builder.addRoute("::", 0)
-                    val excludeV6 = CidrExclude.complementIPv6(parsedCapture6)
-                    for (ex in excludeV6) {
-                        builder.excludeRoute(ex.toIpPrefix())
-                    }
-                }
-            } else {
-                for (c in parsedCapture4) {
+            // 5. Add compact explicit DNS & bypass-resolver capture routes (~25-45 routes total).
+            //    Unlike iOS, Android VpnService natively routes all system DNS queries to
+            //    builder.addDnsServer(...) without needing a 0.0.0.0/0 catch-all + ~800 excludeRoute
+            //    entries (which can overload netd/ConnectivityService on many Android OEM devices).
+            for (c in parsedCapture4) {
+                try {
                     builder.addRoute(c.toInetAddress(), c.prefixLen)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Skipped IPv4 route ${c.toInetAddress()}/${c.prefixLen}", e)
                 }
-                for (c in parsedCapture6) {
+            }
+            for (c in parsedCapture6) {
+                try {
                     builder.addRoute(c.toInetAddress(), c.prefixLen)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Skipped IPv6 route ${c.toInetAddress()}/${c.prefixLen}", e)
                 }
             }
 

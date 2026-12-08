@@ -42,7 +42,7 @@ class TunPacketRouter(
         vpnService = vpnService
     )
 
-    private val workerPool: ExecutorService = Executors.newCachedThreadPool()
+    private val workerPool: ExecutorService = Executors.newFixedThreadPool(16)
 
     override fun run() {
         isRunning.set(true)
@@ -205,7 +205,29 @@ class TunPacketRouter(
         val dnsPacket = DnsPacket.parse(dnsPayload) ?: return
         val question = dnsPacket.firstQuestion ?: return
         val domain = question.name
+        val lowerDomain = domain.lowercase().trimEnd('.')
         val startTime = System.currentTimeMillis()
+
+        // Suppress DDR (_dns.resolver.arpa) and browser DoH canary (use-application-dns.net)
+        // so Android 13+/Chrome/Firefox do not auto-upgrade to encrypted DoH/DoT bypassing TUN.
+        if (lowerDomain == "_dns.resolver.arpa" || lowerDomain.endsWith("._dns.resolver.arpa")) {
+            val nodata = DnsPacket.createBlockedResponse(
+                request = dnsPacket,
+                blockingMode = BlockingMode.ADDRESS,
+                ttl = 60L
+            )
+            sendResponseToTun(nodata, clientSrcPort, clientDstPort, clientSrcIp, clientDstIp, outputStream)
+            return
+        }
+        if (lowerDomain == "use-application-dns.net" || lowerDomain.endsWith(".use-application-dns.net")) {
+            val nx = DnsPacket.createBlockedResponse(
+                request = dnsPacket,
+                blockingMode = BlockingMode.NXDOMAIN,
+                ttl = 60L
+            )
+            sendResponseToTun(nx, clientSrcPort, clientDstPort, clientSrcIp, clientDstIp, outputStream)
+            return
+        }
 
         // Evaluate domain against AdGuard filtering rules
         val eval = filterEngine.evaluate(domain, question.type)

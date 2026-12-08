@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   Platform,
+  AppState,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -38,6 +39,39 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const [privacyModalVisible, setPrivacyModalVisible] = useState(false);
   const [scannerModalVisible, setScannerModalVisible] = useState(false);
   const [onboardingVisible, setOnboardingVisible] = useState(false);
+  const [privateDnsStatus, setPrivateDnsStatus] = useState<{ isActive: boolean; serverName: string }>({
+    isActive: false,
+    serverName: '',
+  });
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    let mounted = true;
+    const checkPrivateDns = () => {
+      AdGuardVpn.getPrivateDnsStatus?.()
+        .then((res) => {
+          if (mounted && res) {
+            setPrivateDnsStatus({
+              isActive: Boolean(res.isActive),
+              serverName: res.serverName || '',
+            });
+          }
+        })
+        .catch(() => {});
+    };
+    if (isActive) {
+      checkPrivateDns();
+    }
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && isActive) {
+        checkPrivateDns();
+      }
+    });
+    return () => {
+      mounted = false;
+      sub.remove();
+    };
+  }, [isActive, isRunning]);
 
   useEffect(() => {
     AsyncStorage.getItem(CATEGORY_STORAGE_KEYS.ONBOARDING_DONE)
@@ -215,6 +249,34 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             style={styles.switchControl}
           />
         </View>
+
+        {/* Android System Private DNS Warning */}
+        {Platform.OS === 'android' && privateDnsStatus.isActive ? (
+          <View style={styles.privateDnsWarningCard}>
+            <View style={styles.privateDnsWarningHeader}>
+              <Text style={styles.privateDnsWarningIcon}>⚠️</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.privateDnsWarningTitle}>
+                  Android Private DNS Is Bypassing Ad Blocking
+                </Text>
+                <Text style={styles.privateDnsWarningSub}>
+                  {privateDnsStatus.serverName
+                    ? `System Private DNS (${privateDnsStatus.serverName}) overrides Local VPN DNS on Android. Set Private DNS to "Off" in Network Settings so Aegis Guard can filter ads.`
+                    : 'System Private DNS is active and overrides Local VPN DNS on Android. Set Private DNS to "Off" in Network Settings so Aegis Guard can filter ads.'}
+                </Text>
+              </View>
+            </View>
+            <TouchableOpacity
+              style={styles.privateDnsSettingsBtn}
+              onPress={() => {
+                AdGuardVpn.openPrivateDnsSettings?.().catch(() => {});
+              }}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.privateDnsSettingsBtnText}>Open Network Settings</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
 
         {/* Game Mode / Quick Snooze Bar */}
         {snoozeSeconds > 0 ? (
@@ -942,5 +1004,45 @@ const styles = StyleSheet.create({
   quickToolSub: {
     fontSize: 11,
     color: '#6B7280',
+  },
+  privateDnsWarningCard: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1.5,
+    borderColor: '#FCD34D',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 14,
+  },
+  privateDnsWarningHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 10,
+  },
+  privateDnsWarningIcon: {
+    fontSize: 18,
+    marginRight: 8,
+    marginTop: 1,
+  },
+  privateDnsWarningTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#92400E',
+    marginBottom: 3,
+  },
+  privateDnsWarningSub: {
+    fontSize: 12,
+    color: '#78350F',
+    lineHeight: 17,
+  },
+  privateDnsSettingsBtn: {
+    backgroundColor: '#D97706',
+    borderRadius: 10,
+    paddingVertical: 9,
+    alignItems: 'center',
+  },
+  privateDnsSettingsBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '800',
   },
 });

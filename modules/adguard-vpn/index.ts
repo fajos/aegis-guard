@@ -102,6 +102,8 @@ export interface AdGuardVpnInterface {
   getIosDnsMode?(): Promise<'tunnel' | 'native'>;
   setIosDnsMode?(mode: 'tunnel' | 'native'): Promise<boolean>;
   getProxyStatus?(): Promise<string>;
+  getPrivateDnsStatus?(): Promise<{ isActive: boolean; serverName: string }>;
+  openPrivateDnsSettings?(): Promise<boolean>;
 }
 
 export const GAMING_REWARDED_AD_DOMAINS: string[] = [
@@ -1639,6 +1641,14 @@ class FallbackVpnEngine implements AdGuardVpnInterface {
       isRewrite: false,
       rewriteIp: '',
     };
+  }
+
+  async getPrivateDnsStatus(): Promise<{ isActive: boolean; serverName: string }> {
+    return { isActive: false, serverName: '' };
+  }
+
+  async openPrivateDnsSettings(): Promise<boolean> {
+    return false;
   }
 }
 

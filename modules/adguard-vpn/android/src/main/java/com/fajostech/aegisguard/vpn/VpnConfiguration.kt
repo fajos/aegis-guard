@@ -3,7 +3,7 @@ package com.fajostech.aegisguard.vpn
 import com.fajostech.aegisguard.filter.BlockingMode
 
 data class VpnConfiguration(
-    val virtualIp: String = "10.0.0.2",
+    val virtualIp: String = "172.16.209.4",
     val virtualPrefixLength: Int = 30,
     val virtualDnsServer: String = "198.18.53.53", // AdGuard's designated virtual DNS IP (RFC 2544)
     val virtualIp6: String = "fd12:1:1:1::4",

@@ -358,8 +358,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private static func makeDohSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 3.5
-        config.timeoutIntervalForResource = 4.5
+        config.timeoutIntervalForRequest = 2.0
+        config.timeoutIntervalForResource = 3.0
+        config.waitsForConnectivity = false
         config.httpMaximumConnectionsPerHost = 12
         config.connectionProxyDictionary = [:]
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -536,8 +537,6 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         "ads.pinterest.com",
         "tr.snapchat.com",
         "sc-analytics.snapchat.com",
-        "graph.instagram.com",
-        "connect.facebook.net",
         "analytics.twitter.com",
         "adserver.adtech.de",
         "adservice.google.co.uk",
@@ -576,6 +575,17 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         "appattest.apple.com",
         "mzstatic.com",
         "aaplimg.com"
+    ]
+
+    private let gameInfraAllowDomains: Set<String> = [
+        "gc.apple.com",
+        "service.gc.apple.com",
+        "playfabapi.com",
+        "epicgames.dev",
+        "services.api.unity.com",
+        "config.uca.cloud.unity3d.com",
+        "cdp.cloud.unity3d.com",
+        "games.googleapis.com"
     ]
 
     private let adultKeywords: [String] = [
@@ -1029,7 +1039,12 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         guard version == 4 else { return }
         let ihl = Int(bytes[0] & 0x0F) * 4
         guard ihl >= 20, bytes.count >= ihl + 8 else { return }
-        guard bytes[9] == 17 else { return } // UDP only
+        let ipProto = bytes[9]
+        if ipProto == 6 {
+            sendIPv4TcpReset(bytes: bytes, ihl: ihl)
+            return
+        }
+        guard ipProto == 17 else { return } // UDP DNS only
 
         let srcIP = Array(bytes[12..<16])
         let dstIP = Array(bytes[16..<20])
@@ -1056,7 +1071,12 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         guard bytes.count >= 48 else { return }
         let version = bytes[0] >> 4
         guard version == 6 else { return }
-        guard bytes[6] == 17 else { return } // UDP only
+        let nextHeader = bytes[6]
+        if nextHeader == 6 {
+            sendIPv6TcpReset(bytes: bytes)
+            return
+        }
+        guard nextHeader == 17 else { return } // UDP DNS only
 
         let srcIP = Array(bytes[8..<24])
         let dstIP = Array(bytes[24..<40])
@@ -1416,6 +1436,11 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 return EvalDecision(isBlocked: false, countsAsBlock: false, blockingMode: blockingMode, rewriteIp: nil, rule: "@@||\\(storeAllowed)^$storekit")
             }
 
+            // 7c. Keep Game Center, Unity Remote Config, PlayFab, and Epic Online Services reachable so games load reliably
+            if let gameAllowed = matchesDomainSet(domain, set: gameInfraAllowDomains) {
+                return EvalDecision(isBlocked: false, countsAsBlock: false, blockingMode: blockingMode, rewriteIp: nil, rule: "@@||\\(gameAllowed)^$game-infra")
+            }
+
             // 8. Built-in Ad & Tracker Domains + Synced AdGuard Filter Lists
             if let adMatch = matchesDomainSet(domain, set: builtInAdDomains) {
                 return EvalDecision(isBlocked: true, countsAsBlock: true, blockingMode: blockingMode, rewriteIp: nil, rule: "||\\(adMatch)^$important")
@@ -1695,7 +1720,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         request.setValue("application/dns-message", forHTTPHeaderField: "Content-Type")
         request.setValue("application/dns-message", forHTTPHeaderField: "Accept")
         request.httpBody = dnsQuery
-        request.timeoutInterval = 3.5
+        request.timeoutInterval = 2.0
 
         let task = session.dataTask(with: request) { [weak self] data, response, error in
             if error == nil,
@@ -1735,7 +1760,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         }
 
-        queue.asyncAfter(deadline: .now() + 2.5) {
+        queue.asyncAfter(deadline: .now() + 1.5) {
             finish(nil)
         }
 
@@ -1806,7 +1831,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             completion(result, tag)
         }
 
-        queue.asyncAfter(deadline: .now() + 2.0) {
+        queue.asyncAfter(deadline: .now() + 1.2) {
             finish(nil, "UDP53_Timeout")
         }
 
@@ -1836,7 +1861,154 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         conn.start(queue: queue)
     }
 
-    // MARK: - IPv4 / IPv6 UDP Packet Builders
+    // MARK: - IPv4 / IPv6 TCP RST & UDP Packet Builders
+
+    private func sendIPv4TcpReset(bytes: [UInt8], ihl: Int) {
+        guard bytes.count >= ihl + 20 else { return }
+        let tcpOffset = ihl
+        let flags = bytes[tcpOffset + 13]
+        if (flags & 0x04) != 0 { return } // Never reply to an incoming RST
+
+        let srcIP = Array(bytes[12..<16])
+        let dstIP = Array(bytes[16..<20])
+        let srcPort = (UInt16(bytes[tcpOffset]) << 8) | UInt16(bytes[tcpOffset + 1])
+        let dstPort = (UInt16(bytes[tcpOffset + 2]) << 8) | UInt16(bytes[tcpOffset + 3])
+        let seqNum = (UInt32(bytes[tcpOffset + 4]) << 24)
+            | (UInt32(bytes[tcpOffset + 5]) << 16)
+            | (UInt32(bytes[tcpOffset + 6]) << 8)
+            | UInt32(bytes[tcpOffset + 7])
+        let ackNum = (UInt32(bytes[tcpOffset + 8]) << 24)
+            | (UInt32(bytes[tcpOffset + 9]) << 16)
+            | (UInt32(bytes[tcpOffset + 10]) << 8)
+            | UInt32(bytes[tcpOffset + 11])
+        let tcpHeaderLen = max(20, Int((bytes[tcpOffset + 12] >> 4) & 0x0F) * 4)
+        let ipTotalLen = Int((UInt16(bytes[2]) << 8) | UInt16(bytes[3]))
+        let effectiveLen = min(bytes.count, ipTotalLen)
+        let payloadLen = max(0, effectiveLen - ihl - tcpHeaderLen)
+
+        let isAckOnly = ((flags & 0x10) != 0) && ((flags & 0x02) == 0)
+        let respFlags: UInt8 = isAckOnly ? 0x04 : 0x14
+        let respSeq: UInt32 = isAckOnly ? ackNum : 0
+        let synFinInc: UInt32 = ((flags & 0x02) != 0 ? 1 : 0) + ((flags & 0x01) != 0 ? 1 : 0)
+        let respAck: UInt32 = isAckOnly ? 0 : (seqNum &+ UInt32(payloadLen) &+ synFinInc)
+
+        let totalLen: UInt16 = 40
+        var ip: [UInt8] = [
+            0x45, 0x00,
+            UInt8(totalLen >> 8), UInt8(totalLen & 0xFF),
+            0x00, 0x00,
+            0x40, 0x00,
+            64, 6,
+            0x00, 0x00,
+            dstIP[0], dstIP[1], dstIP[2], dstIP[3],
+            srcIP[0], srcIP[1], srcIP[2], srcIP[3]
+        ]
+        let ipSum = computeChecksum(ip)
+        ip[10] = UInt8(ipSum >> 8)
+        ip[11] = UInt8(ipSum & 0xFF)
+
+        var tcp: [UInt8] = [
+            UInt8(dstPort >> 8), UInt8(dstPort & 0xFF),
+            UInt8(srcPort >> 8), UInt8(srcPort & 0xFF),
+            UInt8((respSeq >> 24) & 0xFF), UInt8((respSeq >> 16) & 0xFF), UInt8((respSeq >> 8) & 0xFF), UInt8(respSeq & 0xFF),
+            UInt8((respAck >> 24) & 0xFF), UInt8((respAck >> 16) & 0xFF), UInt8((respAck >> 8) & 0xFF), UInt8(respAck & 0xFF),
+            0x50, respFlags,
+            0x00, 0x00,
+            0x00, 0x00,
+            0x00, 0x00
+        ]
+
+        var pseudo: [UInt8] = []
+        pseudo.reserveCapacity(32)
+        pseudo.append(contentsOf: dstIP)
+        pseudo.append(contentsOf: srcIP)
+        pseudo.append(0x00)
+        pseudo.append(6)
+        pseudo.append(0x00)
+        pseudo.append(20)
+        pseudo.append(contentsOf: tcp)
+        let tcpSum = computeChecksum(pseudo)
+        tcp[16] = UInt8(tcpSum >> 8)
+        tcp[17] = UInt8(tcpSum & 0xFF)
+
+        var out = Data()
+        out.reserveCapacity(40)
+        out.append(contentsOf: ip)
+        out.append(contentsOf: tcp)
+        self.packetWriteQueue.async { [weak self] in
+            guard let self = self, self.isTunnelActive, !self.isStopping else { return }
+            self.packetFlow.writePackets([out], withProtocols: [NSNumber(value: AF_INET)])
+        }
+    }
+
+    private func sendIPv6TcpReset(bytes: [UInt8]) {
+        guard bytes.count >= 60 else { return }
+        let tcpOffset = 40
+        let flags = bytes[tcpOffset + 13]
+        if (flags & 0x04) != 0 { return } // Never reply to an incoming RST
+
+        let srcIP = Array(bytes[8..<24])
+        let dstIP = Array(bytes[24..<40])
+        let srcPort = (UInt16(bytes[tcpOffset]) << 8) | UInt16(bytes[tcpOffset + 1])
+        let dstPort = (UInt16(bytes[tcpOffset + 2]) << 8) | UInt16(bytes[tcpOffset + 3])
+        let seqNum = (UInt32(bytes[tcpOffset + 4]) << 24)
+            | (UInt32(bytes[tcpOffset + 5]) << 16)
+            | (UInt32(bytes[tcpOffset + 6]) << 8)
+            | UInt32(bytes[tcpOffset + 7])
+        let ackNum = (UInt32(bytes[tcpOffset + 8]) << 24)
+            | (UInt32(bytes[tcpOffset + 9]) << 16)
+            | (UInt32(bytes[tcpOffset + 10]) << 8)
+            | UInt32(bytes[tcpOffset + 11])
+        let tcpHeaderLen = max(20, Int((bytes[tcpOffset + 12] >> 4) & 0x0F) * 4)
+        let ipPayloadLen = Int((UInt16(bytes[4]) << 8) | UInt16(bytes[5]))
+        let effectivePayloadLen = min(bytes.count - 40, ipPayloadLen)
+        let payloadLen = max(0, effectivePayloadLen - tcpHeaderLen)
+
+        let isAckOnly = ((flags & 0x10) != 0) && ((flags & 0x02) == 0)
+        let respFlags: UInt8 = isAckOnly ? 0x04 : 0x14
+        let respSeq: UInt32 = isAckOnly ? ackNum : 0
+        let synFinInc: UInt32 = ((flags & 0x02) != 0 ? 1 : 0) + ((flags & 0x01) != 0 ? 1 : 0)
+        let respAck: UInt32 = isAckOnly ? 0 : (seqNum &+ UInt32(payloadLen) &+ synFinInc)
+
+        var ip6: [UInt8] = [
+            0x60, 0x00, 0x00, 0x00,
+            0x00, 20,
+            6, 64
+        ]
+        ip6.append(contentsOf: dstIP)
+        ip6.append(contentsOf: srcIP)
+
+        var tcp: [UInt8] = [
+            UInt8(dstPort >> 8), UInt8(dstPort & 0xFF),
+            UInt8(srcPort >> 8), UInt8(srcPort & 0xFF),
+            UInt8((respSeq >> 24) & 0xFF), UInt8((respSeq >> 16) & 0xFF), UInt8((respSeq >> 8) & 0xFF), UInt8(respSeq & 0xFF),
+            UInt8((respAck >> 24) & 0xFF), UInt8((respAck >> 16) & 0xFF), UInt8((respAck >> 8) & 0xFF), UInt8(respAck & 0xFF),
+            0x50, respFlags,
+            0x00, 0x00,
+            0x00, 0x00,
+            0x00, 0x00
+        ]
+
+        var pseudo: [UInt8] = []
+        pseudo.reserveCapacity(60)
+        pseudo.append(contentsOf: dstIP)
+        pseudo.append(contentsOf: srcIP)
+        pseudo.append(contentsOf: [0x00, 0x00, 0x00, 20])
+        pseudo.append(contentsOf: [0x00, 0x00, 0x00, 6])
+        pseudo.append(contentsOf: tcp)
+        let tcpSum = computeChecksum(pseudo)
+        tcp[16] = UInt8(tcpSum >> 8)
+        tcp[17] = UInt8(tcpSum & 0xFF)
+
+        var out = Data()
+        out.reserveCapacity(60)
+        out.append(contentsOf: ip6)
+        out.append(contentsOf: tcp)
+        self.packetWriteQueue.async { [weak self] in
+            guard let self = self, self.isTunnelActive, !self.isStopping else { return }
+            self.packetFlow.writePackets([out], withProtocols: [NSNumber(value: AF_INET6)])
+        }
+    }
 
     private func buildIPv4UdpPacket(srcIP: [UInt8], dstIP: [UInt8], srcPort: UInt16, dstPort: UInt16, payload: Data) -> Data {
         guard srcIP.count == 4, dstIP.count == 4 else { return Data() }
